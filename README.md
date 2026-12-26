@@ -76,7 +76,39 @@ the web page shows failure rather than publishing a made-up value.
 
 - Web UI state tests (mock DOM/API): `node tests/web_ui_test.js`.
 
-Next: validate actual SOC and cloud coexistence; add power/grid telemetry and
-measurement freshness, then Telegram and a signed OTA update with rollback.
-No Telegram tokens, Wi-Fi passwords or signing private keys in Git.
+## Telegram (v0.3)
 
+1. Create a **dedicated** bot with BotFather; obtain a bot token. Do not send it
+   in a group or commit it. Enter it through the authenticated local web UI,
+   preferably while connected directly to the protected ESP32 setup AP.
+2. Wait until the Telegram card reports Connected and shows the bot username.
+   Send the displayed `/pair <code>` **in a private chat** with the bot.
+   The code expires after 10 minutes and is single-use; regenerate locally if needed.
+3. After pairing, `/status`, `/battery`, and OTA are accepted only from the
+   paired numeric Telegram ID in its private chat. No resident-group integration
+   or automatic notifications are enabled yet. Use a fresh dedicated bot with no
+   webhook or other update consumer. The device connects outbound via HTTPS with
+   the SDK CA bundle; time sync (NTP) and working Internet are required.
+
+## Signed Telegram OTA (v0.3)
+
+On the Windows development computer, run `pwsh -File tools/Init-OtaKey.ps1` once
+before building. The RSA-2048 signing key is non-exportable in the current user's
+Windows key store. The script generates only the public header (ignored by Git).
+Without this header OTA is disabled. Keep this Windows account/key safe; if lost,
+new signed OTA releases require physical USB reprovisioning with a new key.
+
+Compile a Deye Bot application .bin with the same 4 MB partition scheme; do not
+use the merged flash image. Run `pwsh -File tools/Sign-Firmware.ps1 -Firmware <app.bin> -Output <version.deye>`.
+Send the resulting .deye file as a document in the paired administrator's private
+chat, then send the displayed `/install <code>` within five minutes. The ESP32
+streams to the inactive OTA partition, verifies the RSA/SHA-256 signature and the
+image, and only then selects it. Failed checks retain the old image. A new image
+pending verification must initialize local BLE and connect to Telegram before it
+is accepted; the ESP-IDF bootloader rollback option must be enabled. Verify the
+reported version afterwards. The private key, tokens and Wi-Fi passwords never
+belong in Git. No public-facing ports are needed.
+
+First validate actual SOC, cloud coexistence and live OTA on a spare board with
+USB recovery available before deploying in the basement. Power/grid telemetry,
+measurement freshness and residents' group notifications remain future work.

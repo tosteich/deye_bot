@@ -29,6 +29,11 @@ const harness = new Function('document','fetch','setInterval','setTimeout','clea
   assert.equal(elements.fill.style.width,'57%');
   assert.equal(elements.ip.textContent,'192.168.1.5');
   assert.equal(elements.read.disabled,false);
+  harness.render({...base,telegram:{configured:true,ready:true,state:'Connected',bot:'test_bot',paired:false,pairCode:'TEST',otaKey:true,otaBusy:false}});
+  assert.equal(elements.tgBot.textContent,'@test_bot');
+  assert.match(elements.tgPair.textContent,/\/pair TEST/);
+  harness.render({...base,telegram:{paired:true,otaBusy:true}});
+  assert.equal(elements.read.disabled,true);
   harness.render({...base,stale:true,age:200,busy:true,phase:'reading SOC',error:'test fault'});
   assert.match(elements.fresh.textContent,/ЗАСТАРІЛІ/);
   assert.equal(elements.read.disabled,true);

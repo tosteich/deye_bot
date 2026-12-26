@@ -1,6 +1,6 @@
 #pragma once
 
-constexpr char VERSION[] = "0.2.0";
+constexpr char VERSION[] = "0.3.0";
 constexpr uint32_t CONFIG_VERSION = 1;
 constexpr uint32_t AP_GRACE = 120000;
 constexpr uint32_t NET_RETRY = 15000;
@@ -142,11 +142,13 @@ String statusJson() {
   j += ",\"freeHeap\":" + String(ESP.getFreeHeap());
   j += ",\"minHeap\":" + String(ESP.getMinFreeHeap());
   j += ",\"resetReason\":" + String((int)esp_reset_reason());
+  j += ",\"telegram\":" + telegramStatusJson();
   j += "}";
   return j;
 }
 void configureWifi() {
   if (!authorizedPost()) return;
+  if (otaRunning()) { message(409, "OTA in progress"); return; }
   String ssid = server.arg("ssid"), pass = server.arg("pass");
   if (ssid.length() == 0 || ssid.length() > 32 || strlen(ssid.c_str()) != ssid.length() ||
       pass.length() > 63 || strlen(pass.c_str()) != pass.length()) {
@@ -165,6 +167,7 @@ void configureWifi() {
 }
 void configureLogger() {
   if (!authorizedPost()) return;
+  if (otaRunning()) { message(409, "OTA in progress"); return; }
   String name = server.arg("target"); name.trim();
   if (!validTarget(name)) { message(400, "Enter the exact BLE name printed on the logger."); return; }
   bool active; snapshotReading(active);
@@ -199,6 +202,8 @@ void beginNetwork() {
   server.on("/api/wifi", HTTP_POST, configureWifi);
   server.on("/api/logger", HTTP_POST, configureLogger);
   server.on("/api/read", HTTP_POST, manualRead);
+  server.on("/api/telegram", HTTP_POST, configureTelegram);
+  server.on("/api/telegram/pair", HTTP_POST, regeneratePair);
   server.onNotFound([](){ noCache(); server.send(404, "text/plain", "Not found"); });
   server.begin();
   printAddresses();

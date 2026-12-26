@@ -15,3 +15,6 @@ build/
 protocol_test
 protocol_test.exe
 
+# Locally generated firmware signing material and packages
+**/signing_public_key.h
+*.deye

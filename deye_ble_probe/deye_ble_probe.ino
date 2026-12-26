@@ -28,7 +28,7 @@ portMUX_TYPE stateMux = portMUX_INITIALIZER_UNLOCKED;
 char response[160] = {};
 size_t responseLen = 0;
 bool waiting = false, overflow = false;
-bool busy = false;
+bool busy = false, otaBusy = false;
 uint32_t busySince = 0;
 struct Reading {
   int soc = -1;
@@ -270,12 +270,22 @@ bool requestRead(const String& name) {
   if (active || (current.attempted && monotonicMs() - current.finished < 15000)) return false;
   char item[33] = {};
   name.toCharArray(item, sizeof(item));
-  setBusy(true); phase("queued");
+  portENTER_CRITICAL(&stateMux);
+  const bool allowed = !busy && !otaBusy;
+  if (allowed) { busy = true; busySince = millis(); }
+  portEXIT_CRITICAL(&stateMux);
+  if (!allowed) return false;
+  phase("queued");
   if (xQueueSend(readQueue, item, 0) != pdTRUE) { setBusy(false); return false; }
   return true;
 }
 
+String telegramStatusJson();
+void configureTelegram();
+void regeneratePair();
+bool otaRunning();
 #include "web_ui.h"
+#include "telegram.h"
 
 String line;
 bool dropLine = false;
@@ -299,7 +309,7 @@ void process(String input) {
 void setup() {
   Serial.begin(115200);
   delay(500);
-  Serial.println("\nDeye Bot v0.2.0 - local web, read-only telemetry");
+  Serial.println("\nDeye Bot v0.3.0 - local web + Telegram, read-only telemetry");
   beginNetwork();
   BLEDevice::init("DeyeBot");
   BLEDevice::setMTU(128);
@@ -317,10 +327,12 @@ void setup() {
     recoveredFromGuard = 0; autoPoll = false;
     fail("Previous BLE cycle hung; automatic polling paused. Enable it manually.");
   }
+  initTelegram();
   help();
 }
 void loop() {
   networkLoop();
+  otaHealthTick();
   while (Serial.available()) {
     const char ch = char(Serial.read());
     if (ch == '\n') {
@@ -336,4 +348,3 @@ void loop() {
   if (autoPoll && readQueue && !active && (!copy.attempted || monotonicMs() - copy.finished >= POLL_INTERVAL_MS)) requestRead(runtimeTarget);
   delay(10);
 }
-
