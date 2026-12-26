@@ -1,0 +1,14 @@
+# Local credentials and firmware signing keys
+secrets.h
+**/secrets.h
+*.pem
+*.key
+.env
+.env.*
+# Build output
+build/
+.pio/
+*.bin
+*.elf
+*.map
+
