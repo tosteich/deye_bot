@@ -18,6 +18,8 @@ volatile bool otaBootPending = false;
 uint32_t tgRevision = 0;
 uint64_t pairExpires = 0, otaBootDeadline = 0;
 String pairCode, tgState = "Not configured", tgBotName;
+// Only the Telegram worker accesses the last transport error. Never include URLs or tokens.
+String tgLastError;
 void tgStateSet(const String& s, bool ready = false) {
   if (!tgMutex) return;
   xSemaphoreTake(tgMutex, portMAX_DELAY);
@@ -54,13 +56,15 @@ bool otaRunning() {
 // Never log the token, URL, response bodies or chat messages.
 cJSON* tgCall(const String& token, const char* method, const String& body, int timeout = 12000) {
   String url = "https://api.telegram.org/bot"+token+"/"+method;
+  tgLastError = "";
   auto http = httpsClient(url, timeout);
-  if (!http) return nullptr;
+  if (!http) { tgLastError = "HTTPS allocation failed"; return nullptr; }
   esp_http_client_set_method(http, HTTP_METHOD_POST);
   esp_http_client_set_header(http,"Content-Type","application/x-www-form-urlencoded");
   String result; result.reserve(4096);
   bool ok=false;
-  if(esp_http_client_open(http,body.length())==ESP_OK) {
+  esp_err_t openResult=esp_http_client_open(http,body.length());
+  if(openResult==ESP_OK) {
     int sent=body.length()?esp_http_client_write(http,body.c_str(),body.length()):0;
     if(sent==(int)body.length()) {
       int64_t length=esp_http_client_fetch_headers(http);
@@ -77,10 +81,20 @@ cJSON* tgCall(const String& token, const char* method, const String& body, int t
       }
     }
   }
+  if (!ok) {
+    int code = esp_http_client_get_status_code(http), tls = 0, flags = 0;
+    esp_http_client_get_and_clear_last_tls_error(http, &tls, &flags);
+    if(code > 0 && code != 200) tgLastError = "HTTP " + String(code);
+    else {
+      tgLastError = String("HTTPS ") + esp_err_to_name(openResult) + "; TLS " + String(tls) +
+        "; heap " + String(ESP.getFreeHeap()/1024) + "K, block " +
+        String(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)/1024) + "K";
+    }
+  }
   esp_http_client_close(http); esp_http_client_cleanup(http);
   if (!ok) return nullptr;
   cJSON* json=cJSON_Parse(result.c_str());
-  if(!json||!cJSON_IsTrue(field(json,"ok"))){cJSON_Delete(json);return nullptr;}
+  if(!json||!cJSON_IsTrue(field(json,"ok"))){tgLastError="Invalid Telegram API response";cJSON_Delete(json);return nullptr;}
   return json;
 }
 bool tgSend(const String& token,int64_t chat,const String& text) {
@@ -178,11 +192,11 @@ void telegramWorker(void*) {
     if(time(nullptr)<1700000000){tgStateSet("Waiting for secure clock (NTP)");delay(3000);continue;}
     if(!initialized) {
       auto me=tgCall(token,"getMe","");
-      if(!me){tgStateSet("Telegram TLS/API unavailable");delay(10000);continue;}
+      if(!me){tgStateSet("Telegram: "+tgLastError);delay(10000);continue;}
       String bot=tgString(field(field(me,"result"),"username"));cJSON_Delete(me);
       // Discard queued old messages on new credentials / restart, never execute stale commands.
       auto old=tgCall(token,"getUpdates","offset=-1&limit=1&timeout=0&allowed_updates=%5B%22message%22%5D");
-      if(!old){tgStateSet("getUpdates unavailable (check bot webhook or other client)");delay(10000);continue;}
+      if(!old){tgStateSet("getUpdates: "+tgLastError);delay(10000);continue;}
       cJSON* item=nullptr;cJSON_ArrayForEach(item,field(old,"result"))offset=tgNumber(field(item,"update_id"))+1;
       cJSON_Delete(old);
       xSemaphoreTake(tgMutex,portMAX_DELAY);
@@ -198,7 +212,7 @@ void telegramWorker(void*) {
     xSemaphoreTake(tgMutex,portMAX_DELAY);bool bootNote=tgStorage&&tgNvs.getBool("otaPending",false);xSemaphoreGive(tgMutex);
     if(cfg.adminId&&bootNote&&!otaBootPending){if(tgSend(token,cfg.adminId,String("ESP32 працює. Поточна версія: ")+VERSION)){xSemaphoreTake(tgMutex,portMAX_DELAY);tgNvs.remove("otaPending");xSemaphoreGive(tgMutex);}}
     auto updates=tgCall(token,"getUpdates","offset="+idText(offset)+"&limit=3&timeout=8&allowed_updates=%5B%22message%22%5D",15000);
-    if(!updates){tgStateSet("Telegram poll failed");initialized=false;delay(5000);continue;}
+    if(!updates){tgStateSet("Poll: "+tgLastError);initialized=false;delay(5000);continue;}
     tgStateSet("Connected",true);
     cJSON* event=nullptr;
     cJSON_ArrayForEach(event,field(updates,"result")) {

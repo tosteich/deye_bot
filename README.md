@@ -8,8 +8,7 @@ ESP32-hosted web page. No RS485 adapter or Deye Cloud account required.
 
 1. Use a spare classic ESP32 Dev Module with at least **4 MB flash**, powered via USB.
    Arduino IDE / ESP32 board package **3.3.12**. Open
-   `deye_ble_probe/deye_ble_probe.ino`. The bundled BLE, WiFi, Preferences and
-   WebServer libraries are used; no extra libraries needed.
+   `deye_ble_probe/deye_ble_probe.ino`. Install **NimBLE-Arduino 2.6.0** from Arduino Library Manager (v0.3.1 uses it to reduce RAM). WiFi, Preferences and WebServer are bundled.
 2. In Tools → Partition Scheme select **Minimal SPIFFS (1.9MB APP with OTA/128KB SPIFFS)**. Compile and upload. The included `partitions.csv` is a 4 MB layout with two
    1.875 MiB application slots reserved for future OTA. On an existing test board,
    install this partition table via USB; do not flash an existing production device.

@@ -1,9 +1,7 @@
 // Deye WiBLE diagnostic, deliberately read-only. Arduino ESP32 core 3.3.12.
 #include <Arduino.h>
-#include <BLEDevice.h>
-#include <BLEScan.h>
-#include <BLEAdvertisedDevice.h>
-#include <BLEClient.h>
+#include <NimBLEDevice.h>
+#include <esp_heap_caps.h>
 #include "protocol.h"
 #include <freertos/queue.h>
 #include <esp_timer.h>
@@ -22,8 +20,8 @@ constexpr char COMMAND_UUID[] = "0000fec7-0000-1000-8000-00805f9b34fb";
 constexpr char NOTIFY_UUID[] = "0000fed8-0000-1000-8000-00805f9b34fb";
 constexpr char OLD_NOTIFY_UUID[] = "0000fed6-0000-1000-8000-00805f9b34fb";
 
-BLEScan* scanner = nullptr;
-BLEClient* client = nullptr;
+NimBLEScan* scanner = nullptr;
+NimBLEClient* client = nullptr;
 portMUX_TYPE stateMux = portMUX_INITIALIZER_UNLOCKED;
 char response[160] = {};
 size_t responseLen = 0;
@@ -65,7 +63,7 @@ Reading snapshotReading(bool& active) {
 }
 
 // BLE notifications may be split and lack newlines. Keep bounded, thread-safe storage.
-void onNotify(BLERemoteCharacteristic*, uint8_t* data, size_t len, bool) {
+void onNotify(NimBLERemoteCharacteristic*, uint8_t* data, size_t len, bool) {
   portENTER_CRITICAL(&stateMux);
   if (waiting) {
     if (len > sizeof(response) - 1 - responseLen) overflow = true;
@@ -118,7 +116,7 @@ void setBusy(bool value) {
   portEXIT_CRITICAL(&stateMux);
 }
 
-bool sendCommand(BLERemoteCharacteristic* cmd, const char* request) {
+bool sendCommand(NimBLERemoteCharacteristic* cmd, const char* request) {
   if (!client->isConnected()) return false;
   const auto n = strlen(request);
   if (client->getMTU() < n + 3) {
@@ -132,7 +130,7 @@ bool sendCommand(BLERemoteCharacteristic* cmd, const char* request) {
   }
   return true;
 }
-bool handshake(BLERemoteCharacteristic* cmd) {
+bool handshake(NimBLERemoteCharacteristic* cmd) {
   if (!sendCommand(cmd, "AT+DTYPE\n")) return false;
   char reply[160]; size_t last = 0;
   uint32_t changed = millis(), start = changed;
@@ -152,7 +150,7 @@ bool handshake(BLERemoteCharacteristic* cmd) {
   else Serial.println("ERROR AT+DTYPE timeout or invalid reply");
   return ok;
 }
-bool getSoc(BLERemoteCharacteristic* cmd, uint16_t& soc) {
+bool getSoc(NimBLERemoteCharacteristic* cmd, uint16_t& soc) {
   char request[32]; deye::socCommand(request);
   if (!sendCommand(cmd, request)) return false;
   const uint32_t start = millis();
@@ -181,32 +179,34 @@ bool doRead(const String& serial, uint16_t& value) {
   phase("scanning");
   Serial.printf("Scanning for exact BLE name %s ...\n", serial.c_str());
   scanner->clearResults();
-  BLEScanResults* results = scanner->start(5, false);
-  if (!results) return fail("BLE scan failed");
+  NimBLEScanResults results = scanner->getResults(5000, false);
   int match = -1, count = 0;
-  for (int i = 0; i < results->getCount(); ++i) {
-    BLEAdvertisedDevice dev = results->getDevice(i);
-    if (dev.haveName() && dev.getName() == serial) { match = i; ++count; }
+  for (int i = 0; i < results.getCount(); ++i) {
+    const NimBLEAdvertisedDevice* dev = results.getDevice(i);
+    if (dev && dev->haveName() && dev->getName() == serial.c_str()) { match = i; ++count; }
   }
   if (count != 1) {
     Serial.printf("ERROR expected one matching logger; found %d\n", count);
     scanner->clearResults(); return fail(count == 0 ? "Logger not found" : "Multiple matching logger names");
   }
-  BLEAdvertisedDevice device = results->getDevice(match);
-  Serial.printf("Found logger, RSSI %d dBm\n", device.getRSSI());
-  portENTER_CRITICAL(&stateMux); reading.rssi = device.getRSSI(); reading.seen = true; portEXIT_CRITICAL(&stateMux);
+  const NimBLEAdvertisedDevice* device = results.getDevice(match);
+  if (!device) return fail("BLE scan result disappeared");
+  const int rssi = device->getRSSI();
+  Serial.printf("Found logger, RSSI %d dBm\n", rssi);
+  portENTER_CRITICAL(&stateMux); reading.rssi = rssi; reading.seen = true; portEXIT_CRITICAL(&stateMux);
   phase("connecting");
-  if (!client->connectTimeout(&device, 8000)) {
+  client->setConnectTimeout(8000);
+  if (!client->connect(device, true, false, true)) {
     Serial.println("ERROR connect failed; close Deye app and try again");
     scanner->clearResults(); return fail("BLE connect failed; close Deye app");
   }
   scanner->clearResults();
   Serial.println("Connected");
   phase("discovering");
-  if (!client->setMTU(128)) Serial.println("WARN MTU request failed");
-  BLERemoteService* service = client->getService(SERVICE_UUID);
-  BLERemoteCharacteristic* cmd = service ? service->getCharacteristic(COMMAND_UUID) : nullptr;
-  BLERemoteCharacteristic* notify = service ? service->getCharacteristic(NOTIFY_UUID) : nullptr;
+  // NimBLE negotiates MTU during connect; sendCommand checks actual MTU.
+  NimBLERemoteService* service = client->getService(SERVICE_UUID);
+  NimBLERemoteCharacteristic* cmd = service ? service->getCharacteristic(COMMAND_UUID) : nullptr;
+  NimBLERemoteCharacteristic* notify = service ? service->getCharacteristic(NOTIFY_UUID) : nullptr;
   if (!cmd || !notify) {
     service = client->getService(OLD_SERVICE_UUID);
     cmd = service ? service->getCharacteristic(COMMAND_UUID) : nullptr;
@@ -215,7 +215,7 @@ bool doRead(const String& serial, uint16_t& value) {
   if (!cmd || !notify || !cmd->canWrite() || (!notify->canNotify() && !notify->canIndicate())) {
     return fail("Unsupported GATT layout");
   }
-  notify->registerForNotify(onNotify, notify->canNotify());
+  if (!notify->subscribe(notify->canNotify(), onNotify, true)) return fail("BLE subscribe failed");
   delay(150);
   phase("handshake");
   if (!handshake(cmd)) return fail("Handshake timeout or invalid response");
@@ -309,13 +309,14 @@ void process(String input) {
 void setup() {
   Serial.begin(115200);
   delay(500);
-  Serial.println("\nDeye Bot v0.3.0 - local web + Telegram, read-only telemetry");
+  Serial.println("\nDeye Bot v0.3.1 - NimBLE, local web + Telegram, read-only telemetry");
   beginNetwork();
-  BLEDevice::init("DeyeBot");
-  BLEDevice::setMTU(128);
-  scanner = BLEDevice::getScan();
-  if (scanner) scanner->setActiveScan(true);
-  client = BLEDevice::createClient();
+  if (NimBLEDevice::init("DeyeBot")) {
+    NimBLEDevice::setMTU(128);
+    scanner = NimBLEDevice::getScan();
+    if (scanner) scanner->setActiveScan(true);
+    client = NimBLEDevice::createClient();
+  }
   if (scanner && client) {
     readQueue = xQueueCreate(1, 33);
     if (!readQueue || xTaskCreate(cycleGuard, "ble_guard", 3072, nullptr, 1, nullptr) != pdPASS ||

@@ -1,6 +1,6 @@
 #pragma once
 
-constexpr char VERSION[] = "0.3.0";
+constexpr char VERSION[] = "0.3.1";
 constexpr uint32_t CONFIG_VERSION = 1;
 constexpr uint32_t AP_GRACE = 120000;
 constexpr uint32_t NET_RETRY = 15000;
@@ -141,6 +141,7 @@ String statusJson() {
   j += ",\"uptime\":" + String((unsigned long)(now/1000));
   j += ",\"freeHeap\":" + String(ESP.getFreeHeap());
   j += ",\"minHeap\":" + String(ESP.getMinFreeHeap());
+  j += ",\"largestHeap\":" + String(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
   j += ",\"resetReason\":" + String((int)esp_reset_reason());
   j += ",\"telegram\":" + telegramStatusJson();
   j += "}";
